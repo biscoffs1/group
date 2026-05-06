@@ -69,6 +69,7 @@ button { cursor:pointer; padding: 5px 10px; margin-right: 5px; }
     <button onclick="exportTxt()">Export TXT</button>
     <button onclick="exportHtml()">Export HTML</button>
     <button onclick="addCustomGroup()">Add Custom Group</button>
+    <button onclick="deleteEmptyGroups()">Delete Empty Groups</button>
     <button id="deleteSelectedBtn" onclick="deleteSelected()" style="display:none; color: white; background-color: #ff4d4d; border: none;">Delete Selected</button>
     <label for="groupLimitInput" style="margin-left: 10px;">Group Limit:</label>
     <input type="number" id="groupLimitInput" value="6" min="1" style="width: 50px;" onchange="updateGroupLimit()">
@@ -105,7 +106,10 @@ let groupLimit = 6;
 
 function updateGroupLimit() {
     const input = document.getElementById('groupLimitInput');
-    groupLimit = parseInt(input.value) || 6;
+    let val = parseInt(input.value);
+    if (isNaN(val) || val < 1) val = 1;
+    groupLimit = val;
+    input.value = groupLimit;
     rebalanceAll();
 }
 let selectedIndices = new Set(); // Stores {gIndex, iIndex} as strings "g,i"
@@ -325,7 +329,7 @@ function loadFile(file, targetGroupIndex=null) {
         const newItems = rawItems.filter(item => !/^Group \d{2}$/i.test(item));
         
         if (targetGroupIndex === null) {
-            items.push(...newItems);
+            items = items.concat(newItems);
             rebuildGroups();
         } else {
             insertIntoGroup(targetGroupIndex, newItems);
@@ -341,8 +345,9 @@ document.getElementById('fileInput').addEventListener('change', function(e) {
 function rebuildGroups() {
     groups = [];
     let count = 1;
-    for (let i = 0; i < items.length; i += groupLimit) {
-        groups.push({ name: 'Group ' + String(count).padStart(2,'0'), items: items.slice(i, i+groupLimit), isCustom: false });
+    const limit = Math.max(1, groupLimit);
+    for (let i = 0; i < items.length; i += limit) {
+        groups.push({ name: 'Group ' + String(count).padStart(2,'0'), items: items.slice(i, i+limit), isCustom: false });
         count++;
     }
     render();
@@ -359,11 +364,12 @@ function renumberGroups() {
 }
 
 function insertIntoGroup(gIndex, newItems) {
-    groups[gIndex].items.push(...newItems);
+    groups[gIndex].items = groups[gIndex].items.concat(newItems);
     rebalanceAll();
 }
 
 function rebalanceAll() {
+    const limit = Math.max(1, groupLimit);
     // Collect all items from non-custom groups into a pool
     let standardPool = [];
     
@@ -381,8 +387,8 @@ function rebalanceAll() {
 
     for (let i = 0; i < groups.length; i++) {
         if (!groups[i].isCustom) {
-            groups[i].items = standardPool.slice(poolPtr, poolPtr + groupLimit);
-            poolPtr += groupLimit;
+            groups[i].items = standardPool.slice(poolPtr, poolPtr + limit);
+            poolPtr += limit;
             lastStandardIdx = i;
         }
     }
@@ -391,16 +397,13 @@ function rebalanceAll() {
     groups = groups.filter((g, idx) => g.isCustom || g.items.length > 0 || idx === lastStandardIdx);
 
     // If there are still items in the pool, add more standard groups
-    let standardGroupCount = 1;
-    // (We'll renumber later anyway)
-
     while (poolPtr < standardPool.length) {
         groups.push({
             name: 'TEMP', // will be renumbered
-            items: standardPool.slice(poolPtr, poolPtr + groupLimit),
+            items: standardPool.slice(poolPtr, poolPtr + limit),
             isCustom: false
         });
-        poolPtr += groupLimit;
+        poolPtr += limit;
     }
     
     renumberGroups();
@@ -415,6 +418,18 @@ function addCustomGroup() {
         groups.push({ name: name, items: [], isCustom: true });
         render();
     }
+}
+
+function deleteGroup(gIndex) {
+    if (confirm(`Are you sure you want to delete "${groups[gIndex].name}"?`)) {
+        groups.splice(gIndex, 1);
+        rebalanceAll();
+    }
+}
+
+function deleteEmptyGroups() {
+    groups = groups.filter(g => g.items.length > 0);
+    rebalanceAll();
 }
 
 function deleteItem(gIndex, iIndex) {
@@ -465,7 +480,7 @@ function submitPaste() {
         const newItems = rawItems.filter(item => !/^Group \d{2}$/i.test(item));
 
         if (currentTargetGroupIndex === null) {
-            items.push(...newItems);
+            items = items.concat(newItems);
             rebuildGroups();
         } else {
             insertIntoGroup(currentTargetGroupIndex, newItems);
@@ -537,8 +552,19 @@ function render() {
 
         const title = document.createElement('span');
         title.textContent = group.name;
+        title.style.flexGrow = '1';
+
+        const groupDelBtn = document.createElement('span');
+        groupDelBtn.className = 'delete-btn';
+        groupDelBtn.textContent = '×';
+        groupDelBtn.onclick = (e) => {
+            e.stopPropagation();
+            deleteGroup(gIndex);
+        };
+
         header.appendChild(plus);
         header.appendChild(title);
+        header.appendChild(groupDelBtn);
         gDiv.appendChild(header);
 
         group.items.forEach((item, iIndex) => {
@@ -736,9 +762,8 @@ function exportHtml() {
     groups.forEach(group => {
         const escapedGroupName = escapeHtml(group.name);
         const links = group.items.filter(i => i.startsWith('http'));
-        const jsArray = JSON.stringify(links).replace(/'/g, "&apos;");
 
-        html += `    <h3>${escapedGroupName} <button onclick='openGroup(${jsArray})'>Open All</button></h3>\n`;
+        html += `    <h3>${escapedGroupName} <button onclick='openGroup(JSON.parse(this.dataset.links))' data-links='${escapeHtml(JSON.stringify(links))}'>Open All</button></h3>\n`;
         html += `    <ul>\n`;
 
         group.items.forEach(link => {
