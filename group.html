@@ -236,7 +236,7 @@ document.addEventListener('mousedown', e => {
                 item.classList.add('selected');
             }
         } else {
-            if (!selectedIndices.has(key) || selectedIndices.size > 1) {
+            if (!selectedIndices.has(key)) {
                 // Clear others
                 document.querySelectorAll('.item.selected').forEach(el => el.classList.remove('selected'));
                 selectedIndices.clear();
@@ -538,13 +538,31 @@ function render() {
         };
         gDiv.ondragover = e => {
             e.preventDefault();
-            gDiv.style.background = '#eef';
+            const groupFrom = e.dataTransfer.getData('group');
+            if (groupFrom !== '') {
+                const rect = gDiv.getBoundingClientRect();
+                const relY = e.clientY - rect.top;
+                if (relY < rect.height / 2) {
+                    gDiv.style.borderTop = '4px solid blue';
+                    gDiv.style.borderBottom = '1px solid #ccc';
+                } else {
+                    gDiv.style.borderTop = '1px solid #ccc';
+                    gDiv.style.borderBottom = '4px solid blue';
+                }
+            } else {
+                gDiv.style.background = '#eef';
+            }
         };
         gDiv.ondragleave = e => {
             gDiv.style.background = '#f9f9f9';
+            gDiv.style.borderTop = '1px solid #ccc';
+            gDiv.style.borderBottom = '1px solid #ccc';
         };
         gDiv.ondrop = e => {
             gDiv.style.background = '#f9f9f9';
+            gDiv.style.borderTop = '1px solid #ccc';
+            gDiv.style.borderBottom = '1px solid #ccc';
+
             const groupFrom = e.dataTransfer.getData('group');
             const itemData = e.dataTransfer.getData('item');
             const multiData = e.dataTransfer.getData('items-multi');
@@ -552,7 +570,16 @@ function render() {
             if (groupFrom !== '') {
                 const from = parseInt(groupFrom);
                 const moved = groups.splice(from,1)[0];
-                groups.splice(gIndex,0,moved);
+
+                const rect = gDiv.getBoundingClientRect();
+                const relY = e.clientY - rect.top;
+                let targetIdx = gIndex;
+                if (relY >= rect.height / 2) targetIdx++;
+
+                // If we moved it from a lower index to a higher target, the index shifted
+                if (from < targetIdx) targetIdx--;
+
+                groups.splice(targetIdx,0,moved);
                 renumberGroups();
                 render();
             } else if (multiData) {
@@ -707,21 +734,12 @@ function render() {
                     let insertAfter = relY >= rect.height / 2;
                     
                     // The iIndex might have shifted if we removed items from the SAME group before this item.
-                    // Let's find the current iIndex of the item we dropped on.
-                    // We'll use its unique reference if we can, or just find it in the current groups[gIndex].
-                    // (Actually, a safer way is to just use its value if unique, but let's be careful).
+                    // We'll use the unique value 'item' to find its new index.
+                    // (Note: if names aren't unique, we might have slight jitter, but it's best we have).
+                    let currentTargetIdx = groups[gIndex].items.indexOf(item);
                     
-                    // We'll re-calculate iIndex for the target item.
-                    // However, we can just find its index in the group it's currently in.
-                    let currentTargetGroup = groups[gIndex];
-                    let currentTargetIdx = currentTargetGroup.items.indexOf(item); // Note: 'item' is the value
                     if (currentTargetIdx === -1) {
-                        // If multiple items have same name, we are in trouble with indexOf.
-                        // Let's use the fact that we have its ORIGINAL gIndex and iIndex from the loop context.
-                        // Since we spliced from end of all groups, the only things that changed are indices
-                        // in groups where items were removed.
-                        
-                        // Count how many items were removed from gIndex at a position <= iIndex.
+                        // fallback to original iIndex adjusted for removals in same group
                         let countBefore = 0;
                         itemsToMove.forEach(m => {
                             if (m.g === gIndex && m.i < iIndex) countBefore++;
