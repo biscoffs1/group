@@ -114,8 +114,14 @@ function updateGroupLimit() {
 }
 let selectedIndices = new Set(); // Stores {gIndex, iIndex} as strings "g,i"
 let currentTargetGroupIndex = null;
+let previewTimeout = null;
 
 function updatePreview() {
+    if (previewTimeout) clearTimeout(previewTimeout);
+    previewTimeout = setTimeout(_updatePreview, 100);
+}
+
+function _updatePreview() {
     const previewContent = document.getElementById('preview-content');
     if (selectedIndices.size === 0) {
         previewContent.innerHTML = 'Select an item to see preview';
@@ -203,6 +209,7 @@ document.addEventListener('mouseup', () => {
 // Marquee Selection state
 let isSelecting = false;
 let startX, startY;
+let cachedItemRects = [];
 const selectionBox = document.getElementById('selection-box');
 
 document.addEventListener('mousedown', e => {
@@ -219,15 +226,23 @@ document.addEventListener('mousedown', e => {
     if (item && e.button === 0) {
         const key = `${item.dataset.gindex},${item.dataset.iindex}`;
         if (e.ctrlKey || e.shiftKey) {
-            if (selectedIndices.has(key)) selectedIndices.delete(key);
-            else selectedIndices.add(key);
+            if (selectedIndices.has(key)) {
+                selectedIndices.delete(key);
+                item.classList.remove('selected');
+            } else {
+                selectedIndices.add(key);
+                item.classList.add('selected');
+            }
         } else {
-            if (!selectedIndices.has(key)) {
+            if (!selectedIndices.has(key) || selectedIndices.size > 1) {
+                // Clear others
+                document.querySelectorAll('.item.selected').forEach(el => el.classList.remove('selected'));
                 selectedIndices.clear();
                 selectedIndices.add(key);
+                item.classList.add('selected');
             }
         }
-        render();
+        document.getElementById('deleteSelectedBtn').style.display = selectedIndices.size > 0 ? 'inline-block' : 'none';
         updatePreview();
         return;
     }
@@ -247,16 +262,30 @@ document.addEventListener('mousedown', e => {
         selectionBox.style.height = '0px';
         selectionBox.style.display = 'block';
         
+        // Cache positions
+        cachedItemRects = Array.from(document.querySelectorAll('.item')).map(div => ({
+            rect: div.getBoundingClientRect(),
+            g: div.dataset.gindex,
+            i: div.dataset.iindex,
+            div: div
+        }));
+
         // Clear selection unless Shift key is held (optional)
         if (!e.shiftKey) {
             selectedIndices.clear();
-            render();
+            // render(); // Avoid full render if possible
+            cachedItemRects.forEach(item => item.div.classList.remove('selected'));
         }
     }
 });
 
+let lastSelectionUpdate = 0;
 document.addEventListener('mousemove', e => {
     if (!isSelecting) return;
+
+    const now = performance.now();
+    if (now - lastSelectionUpdate < 16) return; // ~60fps
+    lastSelectionUpdate = now;
     
     const curX = e.clientX;
     const curY = e.clientY;
@@ -278,6 +307,7 @@ document.addEventListener('mouseup', () => {
     if (!isSelecting) return;
     isSelecting = false;
     selectionBox.style.display = 'none';
+    document.getElementById('deleteSelectedBtn').style.display = selectedIndices.size > 0 ? 'inline-block' : 'none';
 });
 
 document.addEventListener('keydown', e => {
@@ -289,14 +319,11 @@ document.addEventListener('keydown', e => {
 });
 
 function updateSelection(bx, by, bw, bh) {
-    const itemDivs = document.querySelectorAll('.item');
     let changed = false;
     
-    itemDivs.forEach(div => {
-        const rect = div.getBoundingClientRect();
-        const g = div.dataset.gindex;
-        const i = div.dataset.iindex;
-        const key = `${g},${i}`;
+    cachedItemRects.forEach(item => {
+        const rect = item.rect;
+        const key = `${item.g},${item.i}`;
         
         // Check intersection
         const intersects = !(rect.left > bx + bw || 
@@ -307,11 +334,11 @@ function updateSelection(bx, by, bw, bh) {
         const isSelected = selectedIndices.has(key);
         if (intersects && !isSelected) {
             selectedIndices.add(key);
-            div.classList.add('selected');
+            item.div.classList.add('selected');
             changed = true;
         } else if (!intersects && isSelected) {
             selectedIndices.delete(key);
-            div.classList.remove('selected');
+            item.div.classList.remove('selected');
             changed = true;
         }
     });
