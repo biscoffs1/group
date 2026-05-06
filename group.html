@@ -18,6 +18,8 @@ body { font-family: Arial, sans-serif; padding: 20px; user-select: none; margin:
 .item-text { flex-grow: 1; }
 .delete-btn { color: #ff4d4d; cursor: pointer; font-weight: bold; margin-left: 10px; padding: 0 5px; }
 .delete-btn:hover { background: #fee; }
+.convert-btn { color: #28a745; cursor: pointer; font-weight: bold; margin-left: 10px; padding: 0 5px; }
+.convert-btn:hover { background: #efe; }
 button { cursor:pointer; padding: 5px 10px; margin-right: 5px; }
 .plus { font-weight:bold; font-size:18px; cursor:pointer; }
 
@@ -464,6 +466,13 @@ function deleteItem(gIndex, iIndex) {
     rebalanceAll();
 }
 
+function convertToGroup(gIndex, iIndex) {
+    const itemName = groups[gIndex].items[iIndex];
+    groups.push({ name: itemName, items: [], isCustom: true });
+    groups[gIndex].items.splice(iIndex, 1);
+    rebalanceAll();
+}
+
 function deleteSelected() {
     if (selectedIndices.size === 0) return;
     
@@ -607,6 +616,20 @@ function render() {
             textSpan.textContent = item;
             div.appendChild(textSpan);
 
+            const controls = document.createElement('div');
+            controls.style.display = 'flex';
+            controls.style.alignItems = 'center';
+
+            const convBtn = document.createElement('span');
+            convBtn.className = 'convert-btn';
+            convBtn.textContent = '⊞';
+            convBtn.title = 'Convert to Group';
+            convBtn.onclick = (e) => {
+                e.stopPropagation();
+                convertToGroup(gIndex, iIndex);
+            };
+            controls.appendChild(convBtn);
+
             const delBtn = document.createElement('span');
             delBtn.className = 'delete-btn';
             delBtn.textContent = '×';
@@ -614,7 +637,8 @@ function render() {
                 e.stopPropagation();
                 deleteItem(gIndex, iIndex);
             };
-            div.appendChild(delBtn);
+            controls.appendChild(delBtn);
+            div.appendChild(controls);
 
             div.dataset.gindex = gIndex;
             div.dataset.iindex = iIndex;
