@@ -194,8 +194,13 @@ resizer.addEventListener('mousedown', e => {
     document.body.style.cursor = 'col-resize';
 });
 
+let lastResizerUpdate = 0;
 document.addEventListener('mousemove', e => {
     if (isResizing) {
+        const now = performance.now();
+        if (now - lastResizerUpdate < 16) return; // ~60fps
+        lastResizerUpdate = now;
+
         const width = window.innerWidth - e.clientX;
         if (width > 50 && width < window.innerWidth - 100) {
             previewPanel.style.width = width + 'px';
@@ -351,16 +356,52 @@ function updateSelection(bx, by, bw, bh) {
     }
 }
 
+function smartParse(rawLines) {
+    const result = [];
+    let currentGroup = null;
+
+    rawLines.forEach(line => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+
+        if (/^Group/i.test(trimmed)) {
+            currentGroup = { name: trimmed, items: [], isCustom: true };
+            result.push(currentGroup);
+        } else {
+            if (!currentGroup) {
+                currentGroup = { name: 'TEMP', items: [], isCustom: false };
+                result.push(currentGroup);
+            }
+            currentGroup.items.push(trimmed);
+        }
+    });
+    return result;
+}
+
 function loadFile(file, targetGroupIndex=null) {
     const reader = new FileReader();
     reader.onload = function(e) {
-        const rawItems = e.target.result.split(/\r?\n/).filter(x => x.trim());
-        const newItems = rawItems.filter(item => !/^Group \d{2}$/i.test(item));
+        const rawLines = e.target.result.split(/\r?\n/).filter(x => x.trim());
         
         if (targetGroupIndex === null) {
-            items = items.concat(newItems);
-            rebuildGroups();
+            const parsed = smartParse(rawLines);
+            // Merge into existing groups
+            parsed.forEach(pg => {
+                if (!pg.isCustom) {
+                    // Find or create a standard group to put these items in
+                    let lastGroup = groups[groups.length - 1];
+                    if (lastGroup && !lastGroup.isCustom) {
+                        lastGroup.items = lastGroup.items.concat(pg.items);
+                    } else {
+                        groups.push({ name: 'TEMP', items: pg.items, isCustom: false });
+                    }
+                } else {
+                    groups.push(pg);
+                }
+            });
+            rebalanceAll();
         } else {
+            const newItems = rawLines.filter(line => !/^Group/i.test(line));
             insertIntoGroup(targetGroupIndex, newItems);
         }
     };
@@ -456,6 +497,15 @@ function deleteGroup(gIndex) {
     }
 }
 
+function renameGroup(gIndex) {
+    const newName = prompt("Enter new group name:", groups[gIndex].name);
+    if (newName !== null && newName.trim() !== "") {
+        groups[gIndex].name = newName.trim();
+        groups[gIndex].isCustom = true;
+        render();
+    }
+}
+
 function deleteEmptyGroups() {
     groups = groups.filter(g => g.items.length > 0);
     rebalanceAll();
@@ -512,13 +562,25 @@ function closePasteModal() {
 function submitPaste() {
     const text = document.getElementById('pasteArea').value;
     if (text) {
-        const rawItems = text.split(/\n/).filter(x => x.trim());
-        const newItems = rawItems.filter(item => !/^Group \d{2}$/i.test(item));
+        const rawLines = text.split(/\n/).filter(x => x.trim());
 
         if (currentTargetGroupIndex === null) {
-            items = items.concat(newItems);
-            rebuildGroups();
+            const parsed = smartParse(rawLines);
+            parsed.forEach(pg => {
+                if (!pg.isCustom) {
+                    let lastGroup = groups[groups.length - 1];
+                    if (lastGroup && !lastGroup.isCustom) {
+                        lastGroup.items = lastGroup.items.concat(pg.items);
+                    } else {
+                        groups.push({ name: 'TEMP', items: pg.items, isCustom: false });
+                    }
+                } else {
+                    groups.push(pg);
+                }
+            });
+            rebalanceAll();
         } else {
+            const newItems = rawLines.filter(line => !/^Group/i.test(line));
             insertIntoGroup(currentTargetGroupIndex, newItems);
         }
     }
@@ -527,7 +589,7 @@ function submitPaste() {
 
 function render() {
     const container = document.getElementById('groups');
-    container.innerHTML = '';
+    const fragment = document.createDocumentFragment();
 
     groups.forEach((group, gIndex) => {
         const gDiv = document.createElement('div');
@@ -538,8 +600,7 @@ function render() {
         };
         gDiv.ondragover = e => {
             e.preventDefault();
-            const groupFrom = e.dataTransfer.getData('group');
-            if (groupFrom !== '') {
+            if (e.dataTransfer.types.includes('group')) {
                 const rect = gDiv.getBoundingClientRect();
                 const relY = e.clientY - rect.top;
                 if (relY < rect.height / 2) {
@@ -616,6 +677,12 @@ function render() {
         const title = document.createElement('span');
         title.textContent = group.name;
         title.style.flexGrow = '1';
+        title.style.cursor = 'pointer';
+        title.title = "Click to rename";
+        title.onclick = (e) => {
+            e.stopPropagation();
+            renameGroup(gIndex);
+        };
 
         const groupDelBtn = document.createElement('span');
         groupDelBtn.className = 'delete-btn';
@@ -758,9 +825,12 @@ function render() {
             gDiv.appendChild(div);
         });
 
-        container.appendChild(gDiv);
+        fragment.appendChild(gDiv);
     });
     
+    container.innerHTML = '';
+    container.appendChild(fragment);
+
     document.getElementById('deleteSelectedBtn').style.display = selectedIndices.size > 0 ? 'inline-block' : 'none';
 }
 
