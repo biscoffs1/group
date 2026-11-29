@@ -18,6 +18,8 @@ body { font-family: Arial, sans-serif; padding: 20px; user-select: none; margin:
 .item-text { flex-grow: 1; }
 .delete-btn { color: #ff4d4d; cursor: pointer; font-weight: bold; margin-left: 10px; padding: 0 5px; }
 .delete-btn:hover { background: #fee; }
+.convert-btn { color: #28a745; cursor: pointer; font-weight: bold; margin-left: 10px; padding: 0 5px; }
+.convert-btn:hover { background: #efe; }
 button { cursor:pointer; padding: 5px 10px; margin-right: 5px; }
 .plus { font-weight:bold; font-size:18px; cursor:pointer; }
 
@@ -69,6 +71,7 @@ button { cursor:pointer; padding: 5px 10px; margin-right: 5px; }
     <button onclick="exportTxt()">Export TXT</button>
     <button onclick="exportHtml()">Export HTML</button>
     <button onclick="addCustomGroup()">Add Custom Group</button>
+    <button onclick="deleteEmptyGroups()">Delete Empty Groups</button>
     <button id="deleteSelectedBtn" onclick="deleteSelected()" style="display:none; color: white; background-color: #ff4d4d; border: none;">Delete Selected</button>
     <label for="groupLimitInput" style="margin-left: 10px;">Group Limit:</label>
     <input type="number" id="groupLimitInput" value="6" min="1" style="width: 50px;" onchange="updateGroupLimit()">
@@ -105,13 +108,22 @@ let groupLimit = 6;
 
 function updateGroupLimit() {
     const input = document.getElementById('groupLimitInput');
-    groupLimit = parseInt(input.value) || 6;
+    let val = parseInt(input.value);
+    if (isNaN(val) || val < 1) val = 1;
+    groupLimit = val;
+    input.value = groupLimit;
     rebalanceAll();
 }
 let selectedIndices = new Set(); // Stores {gIndex, iIndex} as strings "g,i"
 let currentTargetGroupIndex = null;
+let previewTimeout = null;
 
 function updatePreview() {
+    if (previewTimeout) clearTimeout(previewTimeout);
+    previewTimeout = setTimeout(_updatePreview, 100);
+}
+
+function _updatePreview() {
     const previewContent = document.getElementById('preview-content');
     if (selectedIndices.size === 0) {
         previewContent.innerHTML = 'Select an item to see preview';
@@ -182,8 +194,13 @@ resizer.addEventListener('mousedown', e => {
     document.body.style.cursor = 'col-resize';
 });
 
+let lastResizerUpdate = 0;
 document.addEventListener('mousemove', e => {
     if (isResizing) {
+        const now = performance.now();
+        if (now - lastResizerUpdate < 16) return; // ~60fps
+        lastResizerUpdate = now;
+
         const width = window.innerWidth - e.clientX;
         if (width > 50 && width < window.innerWidth - 100) {
             previewPanel.style.width = width + 'px';
@@ -199,6 +216,7 @@ document.addEventListener('mouseup', () => {
 // Marquee Selection state
 let isSelecting = false;
 let startX, startY;
+let cachedItemRects = [];
 const selectionBox = document.getElementById('selection-box');
 
 document.addEventListener('mousedown', e => {
@@ -215,15 +233,23 @@ document.addEventListener('mousedown', e => {
     if (item && e.button === 0) {
         const key = `${item.dataset.gindex},${item.dataset.iindex}`;
         if (e.ctrlKey || e.shiftKey) {
-            if (selectedIndices.has(key)) selectedIndices.delete(key);
-            else selectedIndices.add(key);
+            if (selectedIndices.has(key)) {
+                selectedIndices.delete(key);
+                item.classList.remove('selected');
+            } else {
+                selectedIndices.add(key);
+                item.classList.add('selected');
+            }
         } else {
             if (!selectedIndices.has(key)) {
+                // Clear others
+                document.querySelectorAll('.item.selected').forEach(el => el.classList.remove('selected'));
                 selectedIndices.clear();
                 selectedIndices.add(key);
+                item.classList.add('selected');
             }
         }
-        render();
+        document.getElementById('deleteSelectedBtn').style.display = selectedIndices.size > 0 ? 'inline-block' : 'none';
         updatePreview();
         return;
     }
@@ -243,16 +269,30 @@ document.addEventListener('mousedown', e => {
         selectionBox.style.height = '0px';
         selectionBox.style.display = 'block';
         
+        // Cache positions
+        cachedItemRects = Array.from(document.querySelectorAll('.item')).map(div => ({
+            rect: div.getBoundingClientRect(),
+            g: div.dataset.gindex,
+            i: div.dataset.iindex,
+            div: div
+        }));
+
         // Clear selection unless Shift key is held (optional)
         if (!e.shiftKey) {
             selectedIndices.clear();
-            render();
+            // render(); // Avoid full render if possible
+            cachedItemRects.forEach(item => item.div.classList.remove('selected'));
         }
     }
 });
 
+let lastSelectionUpdate = 0;
 document.addEventListener('mousemove', e => {
     if (!isSelecting) return;
+
+    const now = performance.now();
+    if (now - lastSelectionUpdate < 16) return; // ~60fps
+    lastSelectionUpdate = now;
     
     const curX = e.clientX;
     const curY = e.clientY;
@@ -274,6 +314,7 @@ document.addEventListener('mouseup', () => {
     if (!isSelecting) return;
     isSelecting = false;
     selectionBox.style.display = 'none';
+    document.getElementById('deleteSelectedBtn').style.display = selectedIndices.size > 0 ? 'inline-block' : 'none';
 });
 
 document.addEventListener('keydown', e => {
@@ -285,14 +326,11 @@ document.addEventListener('keydown', e => {
 });
 
 function updateSelection(bx, by, bw, bh) {
-    const itemDivs = document.querySelectorAll('.item');
     let changed = false;
     
-    itemDivs.forEach(div => {
-        const rect = div.getBoundingClientRect();
-        const g = div.dataset.gindex;
-        const i = div.dataset.iindex;
-        const key = `${g},${i}`;
+    cachedItemRects.forEach(item => {
+        const rect = item.rect;
+        const key = `${item.g},${item.i}`;
         
         // Check intersection
         const intersects = !(rect.left > bx + bw || 
@@ -303,11 +341,11 @@ function updateSelection(bx, by, bw, bh) {
         const isSelected = selectedIndices.has(key);
         if (intersects && !isSelected) {
             selectedIndices.add(key);
-            div.classList.add('selected');
+            item.div.classList.add('selected');
             changed = true;
         } else if (!intersects && isSelected) {
             selectedIndices.delete(key);
-            div.classList.remove('selected');
+            item.div.classList.remove('selected');
             changed = true;
         }
     });
@@ -318,16 +356,52 @@ function updateSelection(bx, by, bw, bh) {
     }
 }
 
+function smartParse(rawLines) {
+    const result = [];
+    let currentGroup = null;
+
+    rawLines.forEach(line => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+
+        if (/^Group/i.test(trimmed)) {
+            currentGroup = { name: trimmed, items: [], isCustom: true };
+            result.push(currentGroup);
+        } else {
+            if (!currentGroup) {
+                currentGroup = { name: 'TEMP', items: [], isCustom: false };
+                result.push(currentGroup);
+            }
+            currentGroup.items.push(trimmed);
+        }
+    });
+    return result;
+}
+
 function loadFile(file, targetGroupIndex=null) {
     const reader = new FileReader();
     reader.onload = function(e) {
-        const rawItems = e.target.result.split(/\r?\n/).filter(x => x.trim());
-        const newItems = rawItems.filter(item => !/^Group \d{2}$/i.test(item));
+        const rawLines = e.target.result.split(/\r?\n/).filter(x => x.trim());
         
         if (targetGroupIndex === null) {
-            items.push(...newItems);
-            rebuildGroups();
+            const parsed = smartParse(rawLines);
+            // Merge into existing groups
+            parsed.forEach(pg => {
+                if (!pg.isCustom) {
+                    // Find or create a standard group to put these items in
+                    let lastGroup = groups[groups.length - 1];
+                    if (lastGroup && !lastGroup.isCustom) {
+                        lastGroup.items = lastGroup.items.concat(pg.items);
+                    } else {
+                        groups.push({ name: 'TEMP', items: pg.items, isCustom: false });
+                    }
+                } else {
+                    groups.push(pg);
+                }
+            });
+            rebalanceAll();
         } else {
+            const newItems = rawLines.filter(line => !/^Group/i.test(line));
             insertIntoGroup(targetGroupIndex, newItems);
         }
     };
@@ -341,8 +415,9 @@ document.getElementById('fileInput').addEventListener('change', function(e) {
 function rebuildGroups() {
     groups = [];
     let count = 1;
-    for (let i = 0; i < items.length; i += groupLimit) {
-        groups.push({ name: 'Group ' + String(count).padStart(2,'0'), items: items.slice(i, i+groupLimit), isCustom: false });
+    const limit = Math.max(1, groupLimit);
+    for (let i = 0; i < items.length; i += limit) {
+        groups.push({ name: 'Group ' + String(count).padStart(2,'0'), items: items.slice(i, i+limit), isCustom: false });
         count++;
     }
     render();
@@ -359,11 +434,12 @@ function renumberGroups() {
 }
 
 function insertIntoGroup(gIndex, newItems) {
-    groups[gIndex].items.push(...newItems);
+    groups[gIndex].items = groups[gIndex].items.concat(newItems);
     rebalanceAll();
 }
 
 function rebalanceAll() {
+    const limit = Math.max(1, groupLimit);
     // Collect all items from non-custom groups into a pool
     let standardPool = [];
     
@@ -381,8 +457,8 @@ function rebalanceAll() {
 
     for (let i = 0; i < groups.length; i++) {
         if (!groups[i].isCustom) {
-            groups[i].items = standardPool.slice(poolPtr, poolPtr + groupLimit);
-            poolPtr += groupLimit;
+            groups[i].items = standardPool.slice(poolPtr, poolPtr + limit);
+            poolPtr += limit;
             lastStandardIdx = i;
         }
     }
@@ -391,16 +467,13 @@ function rebalanceAll() {
     groups = groups.filter((g, idx) => g.isCustom || g.items.length > 0 || idx === lastStandardIdx);
 
     // If there are still items in the pool, add more standard groups
-    let standardGroupCount = 1;
-    // (We'll renumber later anyway)
-
     while (poolPtr < standardPool.length) {
         groups.push({
             name: 'TEMP', // will be renumbered
-            items: standardPool.slice(poolPtr, poolPtr + groupLimit),
+            items: standardPool.slice(poolPtr, poolPtr + limit),
             isCustom: false
         });
-        poolPtr += groupLimit;
+        poolPtr += limit;
     }
     
     renumberGroups();
@@ -417,7 +490,35 @@ function addCustomGroup() {
     }
 }
 
+function deleteGroup(gIndex) {
+    if (confirm(`Are you sure you want to delete "${groups[gIndex].name}"?`)) {
+        groups.splice(gIndex, 1);
+        rebalanceAll();
+    }
+}
+
+function renameGroup(gIndex) {
+    const newName = prompt("Enter new group name:", groups[gIndex].name);
+    if (newName !== null && newName.trim() !== "") {
+        groups[gIndex].name = newName.trim();
+        groups[gIndex].isCustom = true;
+        render();
+    }
+}
+
+function deleteEmptyGroups() {
+    groups = groups.filter(g => g.items.length > 0);
+    rebalanceAll();
+}
+
 function deleteItem(gIndex, iIndex) {
+    groups[gIndex].items.splice(iIndex, 1);
+    rebalanceAll();
+}
+
+function convertToGroup(gIndex, iIndex) {
+    const itemName = groups[gIndex].items[iIndex];
+    groups.push({ name: itemName, items: [], isCustom: true });
     groups[gIndex].items.splice(iIndex, 1);
     rebalanceAll();
 }
@@ -461,13 +562,25 @@ function closePasteModal() {
 function submitPaste() {
     const text = document.getElementById('pasteArea').value;
     if (text) {
-        const rawItems = text.split(/\n/).filter(x => x.trim());
-        const newItems = rawItems.filter(item => !/^Group \d{2}$/i.test(item));
+        const rawLines = text.split(/\n/).filter(x => x.trim());
 
         if (currentTargetGroupIndex === null) {
-            items.push(...newItems);
-            rebuildGroups();
+            const parsed = smartParse(rawLines);
+            parsed.forEach(pg => {
+                if (!pg.isCustom) {
+                    let lastGroup = groups[groups.length - 1];
+                    if (lastGroup && !lastGroup.isCustom) {
+                        lastGroup.items = lastGroup.items.concat(pg.items);
+                    } else {
+                        groups.push({ name: 'TEMP', items: pg.items, isCustom: false });
+                    }
+                } else {
+                    groups.push(pg);
+                }
+            });
+            rebalanceAll();
         } else {
+            const newItems = rawLines.filter(line => !/^Group/i.test(line));
             insertIntoGroup(currentTargetGroupIndex, newItems);
         }
     }
@@ -476,7 +589,7 @@ function submitPaste() {
 
 function render() {
     const container = document.getElementById('groups');
-    container.innerHTML = '';
+    const fragment = document.createDocumentFragment();
 
     groups.forEach((group, gIndex) => {
         const gDiv = document.createElement('div');
@@ -487,13 +600,30 @@ function render() {
         };
         gDiv.ondragover = e => {
             e.preventDefault();
-            gDiv.style.background = '#eef';
+            if (e.dataTransfer.types.includes('group')) {
+                const rect = gDiv.getBoundingClientRect();
+                const relY = e.clientY - rect.top;
+                if (relY < rect.height / 2) {
+                    gDiv.style.borderTop = '4px solid blue';
+                    gDiv.style.borderBottom = '1px solid #ccc';
+                } else {
+                    gDiv.style.borderTop = '1px solid #ccc';
+                    gDiv.style.borderBottom = '4px solid blue';
+                }
+            } else {
+                gDiv.style.background = '#eef';
+            }
         };
         gDiv.ondragleave = e => {
             gDiv.style.background = '#f9f9f9';
+            gDiv.style.borderTop = '1px solid #ccc';
+            gDiv.style.borderBottom = '1px solid #ccc';
         };
         gDiv.ondrop = e => {
             gDiv.style.background = '#f9f9f9';
+            gDiv.style.borderTop = '1px solid #ccc';
+            gDiv.style.borderBottom = '1px solid #ccc';
+
             const groupFrom = e.dataTransfer.getData('group');
             const itemData = e.dataTransfer.getData('item');
             const multiData = e.dataTransfer.getData('items-multi');
@@ -501,7 +631,16 @@ function render() {
             if (groupFrom !== '') {
                 const from = parseInt(groupFrom);
                 const moved = groups.splice(from,1)[0];
-                groups.splice(gIndex,0,moved);
+
+                const rect = gDiv.getBoundingClientRect();
+                const relY = e.clientY - rect.top;
+                let targetIdx = gIndex;
+                if (relY >= rect.height / 2) targetIdx++;
+
+                // If we moved it from a lower index to a higher target, the index shifted
+                if (from < targetIdx) targetIdx--;
+
+                groups.splice(targetIdx,0,moved);
                 renumberGroups();
                 render();
             } else if (multiData) {
@@ -537,8 +676,25 @@ function render() {
 
         const title = document.createElement('span');
         title.textContent = group.name;
+        title.style.flexGrow = '1';
+        title.style.cursor = 'pointer';
+        title.title = "Click to rename";
+        title.onclick = (e) => {
+            e.stopPropagation();
+            renameGroup(gIndex);
+        };
+
+        const groupDelBtn = document.createElement('span');
+        groupDelBtn.className = 'delete-btn';
+        groupDelBtn.textContent = '×';
+        groupDelBtn.onclick = (e) => {
+            e.stopPropagation();
+            deleteGroup(gIndex);
+        };
+
         header.appendChild(plus);
         header.appendChild(title);
+        header.appendChild(groupDelBtn);
         gDiv.appendChild(header);
 
         group.items.forEach((item, iIndex) => {
@@ -554,6 +710,20 @@ function render() {
             textSpan.textContent = item;
             div.appendChild(textSpan);
 
+            const controls = document.createElement('div');
+            controls.style.display = 'flex';
+            controls.style.alignItems = 'center';
+
+            const convBtn = document.createElement('span');
+            convBtn.className = 'convert-btn';
+            convBtn.textContent = '⊞';
+            convBtn.title = 'Convert to Group';
+            convBtn.onclick = (e) => {
+                e.stopPropagation();
+                convertToGroup(gIndex, iIndex);
+            };
+            controls.appendChild(convBtn);
+
             const delBtn = document.createElement('span');
             delBtn.className = 'delete-btn';
             delBtn.textContent = '×';
@@ -561,7 +731,8 @@ function render() {
                 e.stopPropagation();
                 deleteItem(gIndex, iIndex);
             };
-            div.appendChild(delBtn);
+            controls.appendChild(delBtn);
+            div.appendChild(controls);
 
             div.dataset.gindex = gIndex;
             div.dataset.iindex = iIndex;
@@ -630,21 +801,12 @@ function render() {
                     let insertAfter = relY >= rect.height / 2;
                     
                     // The iIndex might have shifted if we removed items from the SAME group before this item.
-                    // Let's find the current iIndex of the item we dropped on.
-                    // We'll use its unique reference if we can, or just find it in the current groups[gIndex].
-                    // (Actually, a safer way is to just use its value if unique, but let's be careful).
+                    // We'll use the unique value 'item' to find its new index.
+                    // (Note: if names aren't unique, we might have slight jitter, but it's best we have).
+                    let currentTargetIdx = groups[gIndex].items.indexOf(item);
                     
-                    // We'll re-calculate iIndex for the target item.
-                    // However, we can just find its index in the group it's currently in.
-                    let currentTargetGroup = groups[gIndex];
-                    let currentTargetIdx = currentTargetGroup.items.indexOf(item); // Note: 'item' is the value
                     if (currentTargetIdx === -1) {
-                        // If multiple items have same name, we are in trouble with indexOf.
-                        // Let's use the fact that we have its ORIGINAL gIndex and iIndex from the loop context.
-                        // Since we spliced from end of all groups, the only things that changed are indices
-                        // in groups where items were removed.
-                        
-                        // Count how many items were removed from gIndex at a position <= iIndex.
+                        // fallback to original iIndex adjusted for removals in same group
                         let countBefore = 0;
                         itemsToMove.forEach(m => {
                             if (m.g === gIndex && m.i < iIndex) countBefore++;
@@ -663,9 +825,12 @@ function render() {
             gDiv.appendChild(div);
         });
 
-        container.appendChild(gDiv);
+        fragment.appendChild(gDiv);
     });
     
+    container.innerHTML = '';
+    container.appendChild(fragment);
+
     document.getElementById('deleteSelectedBtn').style.display = selectedIndices.size > 0 ? 'inline-block' : 'none';
 }
 
@@ -736,9 +901,8 @@ function exportHtml() {
     groups.forEach(group => {
         const escapedGroupName = escapeHtml(group.name);
         const links = group.items.filter(i => i.startsWith('http'));
-        const jsArray = JSON.stringify(links).replace(/'/g, "&apos;");
 
-        html += `    <h3>${escapedGroupName} <button onclick='openGroup(${jsArray})'>Open All</button></h3>\n`;
+        html += `    <h3>${escapedGroupName} <button onclick='openGroup(JSON.parse(this.dataset.links))' data-links='${escapeHtml(JSON.stringify(links))}'>Open All</button></h3>\n`;
         html += `    <ul>\n`;
 
         group.items.forEach(link => {
